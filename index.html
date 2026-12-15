@@ -36,6 +36,7 @@
       </div>
     </div>
     <div class="header-right">
+      <button type="button" class="sync-led" id="syncLed" data-state="off" title="Not synced" aria-label="Sync status"><span class="sync-led-dot"></span></button>
       <button class="btn btn-secondary" id="dataMenuBtn">📁 Data</button>
       <button class="btn btn-secondary" id="pivotBtn">📊 Table</button>
       <button class="btn btn-primary" id="addSchemeBtn">+ Add Card</button>
@@ -44,6 +45,7 @@
   </header>
 
   <main>
+    <nav id="deckBar" class="deck-bar" aria-label="Decks"></nav>
     <div id="pendingBar" class="pending-bar hidden">
       <span>📝</span>
       <span id="pendingCount">0 pending changes</span>
@@ -57,6 +59,8 @@
       <button class="btn btn-sm btn-outline" id="bulkDeselectAllBtn">Deselect All</button>
       <button class="btn btn-sm btn-primary" id="bulkFieldsBtn">+ Add/Edit Fields</button>
       <button class="btn btn-sm btn-outline" id="bulkDuplicateBtn">📋 Duplicate</button>
+      <button class="btn btn-sm btn-outline" id="bulkMoveDeckBtn">📂 Move to deck</button>
+      <button class="btn btn-sm btn-outline" id="bulkCopyDeckBtn">⧉ Copy to deck</button>
       <button class="btn btn-sm btn-danger" id="bulkDeleteBtn">🙈 Hide</button>
     </div>
     <div id="cardsContainer" class="cards-grid"></div>
@@ -136,6 +140,23 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="modalCancel">Cancel</button>
         <button class="btn btn-primary" id="modalSave">Save Scheme</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Deck picker (move / copy) -->
+  <div id="deckPickerModal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="deckPickerTitle">Move to deck</h2>
+        <button class="modal-close" id="deckPickerClose">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="deck-picker-desc" id="deckPickerDesc"></p>
+        <div class="deck-pick-list" id="deckPickerList"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="deckPickerCancel">Cancel</button>
       </div>
     </div>
   </div>

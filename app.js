@@ -51,6 +51,15 @@ async function dbGetAll() {
   });
 }
 
+// ========== Storage helpers ==========
+// Defined up top because decks (below) read localStorage at load time.
+const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const lsDel = k => { try { localStorage.removeItem(k); } catch {} };
+const ssGet = k => { try { return sessionStorage.getItem(k); } catch { return null; } };
+const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch {} };
+const ssDel = k => { try { sessionStorage.removeItem(k); } catch {} };
+
 // ========== State ==========
 let schemes = [];
 let editingId = null;
@@ -93,10 +102,10 @@ function stageChange(id, change) {
   render();
 }
 
-function stageNewScheme(name, fields, hiddenFields, groups) {
+function stageNewScheme(name, fields, hiddenFields, groups, deck = '') {
   const id = `_new_${++newSchemeCounter}`;
-  schemes.push({ id, uid: generateUid(), name, fields: fields || {}, hiddenFields: hiddenFields || {}, groups: groups || [], hidden: false, createdAt: new Date().toISOString() });
-  pendingChanges.set(id, { name, fields: fields || {}, hiddenFields: hiddenFields || {}, groups: groups || [] });
+  schemes.push({ id, uid: generateUid(), name, fields: fields || {}, hiddenFields: hiddenFields || {}, groups: groups || [], hidden: false, createdAt: new Date().toISOString(), deck });
+  pendingChanges.set(id, { name, fields: fields || {}, hiddenFields: hiddenFields || {}, groups: groups || [], deck });
   render();
 }
 
@@ -137,7 +146,11 @@ function toExportShape(e) {
     hiddenFields: e.hiddenFields,
     groups: e.groups || [],
     hidden: e.hidden,
-    createdAt: e.createdAt
+    createdAt: e.createdAt,
+    // Deck membership is a plain name on the card (omitted when unsorted) so it
+    // rides through export/import and Drive sync's per-field merge with no
+    // format change — and old backups/hashes stay byte-identical.
+    ...(e.deck ? { deck: e.deck } : {})
   };
 }
 
@@ -150,7 +163,8 @@ function normalizeScheme(raw, index = 0) {
     hiddenFields: raw.hiddenFields || {},
     groups: raw.groups || [],
     hidden: raw.hidden || false,
-    createdAt: raw.createdAt || new Date().toISOString()
+    createdAt: raw.createdAt || new Date().toISOString(),
+    ...(raw.deck ? { deck: String(raw.deck).trim() } : {})
   };
 }
 
@@ -256,6 +270,16 @@ const bulkDeselectAllBtn = document.getElementById('bulkDeselectAllBtn');
 const bulkFieldsBtn = document.getElementById('bulkFieldsBtn');
 const bulkDuplicateBtn = document.getElementById('bulkDuplicateBtn');
 const bulkDeleteBtn = document.getElementById('bulkDeleteBtn');
+const bulkMoveDeckBtn = document.getElementById('bulkMoveDeckBtn');
+const bulkCopyDeckBtn = document.getElementById('bulkCopyDeckBtn');
+const deckBar = document.getElementById('deckBar');
+const deckPickerModal = document.getElementById('deckPickerModal');
+const deckPickerTitle = document.getElementById('deckPickerTitle');
+const deckPickerDesc = document.getElementById('deckPickerDesc');
+const deckPickerList = document.getElementById('deckPickerList');
+const deckPickerClose = document.getElementById('deckPickerClose');
+const deckPickerCancel = document.getElementById('deckPickerCancel');
+const syncLed = document.getElementById('syncLed');
 const bulkModal = document.getElementById('bulkModal');
 const bulkModalTitle = document.getElementById('bulkModalTitle');
 const bulkModalDesc = document.getElementById('bulkModalDesc');
@@ -391,7 +415,8 @@ function updatePendingBar() {
 
 // ========== Render ==========
 function render() {
-  const visibleSchemes = getVisibleSchemes();
+  renderDeckBar();
+  const visibleSchemes = getVisibleSchemes().filter(inActiveDeck);
   const filtered = visibleSchemes.filter(s => schemeMatchesQuery(getEffective(s.id)));
   const filterActive = searchMode === 'expr' || searchMode === 'simple';
   const exprInvalid = filterActive && !!exprFilter && isExprInvalid(exprFilter);
@@ -411,6 +436,7 @@ function render() {
   statsBar.textContent = `${filtered.length} of ${visibleSchemes.length} card${visibleSchemes.length !== 1 ? 's' : ''}${showHidden && hiddenCount ? ` (${hiddenCount} hidden)` : ''}${totalPending ? ` — ${totalPending} unsaved` : ''}${modeNote}${exprInvalid ? ' — invalid expression' : ''}`;
 
   updatePendingBar();
+  updateSyncLed();
 
   if (filtered.length === 0) {
     cardsContainer.innerHTML = '';
@@ -477,6 +503,8 @@ function renderCard(s) {
     ? `<div class="card-view-more">View all ${totalFields} fields →</div>`
     : '';
 
+  // Only worth a badge when the grid mixes decks (the "All cards" view).
+  const deckBadge = (e.deck && activeDeck === DECK_ALL) ? `<span class="card-deck-badge" title="Deck">📂 ${esc(e.deck)}</span>` : '';
   const hiddenBadge = e.hidden ? '<span class="card-hidden-badge">Hidden</span>' : '';
   const pendingBadge = isPending ? '<span class="card-pending-badge">Unsaved</span>' : '';
 
@@ -496,7 +524,7 @@ function renderCard(s) {
     <div class="${classes.join(' ')}" data-id="${s.id}">
       <span class="sel-marker" aria-hidden="true"></span>
       <div class="card-header">
-        ${nameHtml}${hiddenBadge}${pendingBadge}
+        ${nameHtml}${deckBadge}${hiddenBadge}${pendingBadge}
         <div class="card-actions">
           <button class="edit-btn" title="Edit">✏️</button>
         </div>
@@ -742,7 +770,8 @@ function duplicateScheme(id) {
     source.name + ' (copy)',
     { ...(source.fields || {}) },
     { ...(source.hiddenFields || {}) },
-    JSON.parse(JSON.stringify(source.groups || []))
+    JSON.parse(JSON.stringify(source.groups || [])),
+    source.deck || ''
   );
 }
 
@@ -3167,6 +3196,7 @@ exprPillExit.addEventListener('click', e => {
 bulkSelectAllBtn.addEventListener('click', () => {
   // Respect the active search: only cards currently matching are selected.
   const visibleSchemes = getVisibleSchemes()
+    .filter(inActiveDeck)
     .filter(s => schemeMatchesQuery(getEffective(s.id)));
   visibleSchemes.forEach(s => selectedIds.add(s.id));
   updateBulkBar();
@@ -3195,6 +3225,238 @@ bulkDuplicateBtn.addEventListener('click', () => {
   }
   exitSelectionMode();
   showToast(`${count} card${count !== 1 ? 's' : ''} duplicated (pending)`);
+});
+
+// ========== Decks ==========
+// A deck is just a name stored on each card (`deck`, omitted when unsorted), so
+// membership exports, imports and syncs through Drive's per-field merge without
+// any format change. Deck changes are STAGED like every other edit and only
+// land on Commit. The one thing a card list can't express is an EMPTY deck, so
+// those names are remembered per device in `emptyDecks` until a card joins them.
+const DECK_ALL = '__all__';      // every card
+const DECK_NONE = '__none__';    // cards with no deck
+const DECKS_KEY = 'schemedb.v1.decks';
+const ACTIVE_DECK_KEY = 'schemedb.v1.activeDeck';
+
+let emptyDecks = [];
+try { const j = JSON.parse(lsGet(DECKS_KEY) || '[]'); if (Array.isArray(j)) emptyDecks = j.filter(x => typeof x === 'string' && x.trim()); } catch {}
+let activeDeck = lsGet(ACTIVE_DECK_KEY) || DECK_ALL;
+
+function saveEmptyDecks() { lsSet(DECKS_KEY, JSON.stringify(emptyDecks)); }
+function setActiveDeck(d) {
+  activeDeck = d;
+  lsSet(ACTIVE_DECK_KEY, d);
+  exitSelectionMode(); // selection belongs to the grid being shown; this also re-renders
+}
+const sameDeck = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+const deckOf = s => (getEffective(s.id) || {}).deck || '';
+
+function inActiveDeck(s) {
+  if (activeDeck === DECK_ALL) return true;
+  const d = deckOf(s);
+  return activeDeck === DECK_NONE ? !d : sameDeck(d, activeDeck);
+}
+
+// Deck names in use (including staged moves) plus remembered empty ones.
+function getDeckNames() {
+  const out = [];
+  const add = n => { if (n && !out.some(x => sameDeck(x, n))) out.push(n); };
+  schemes.forEach(s => add(deckOf(s)));
+  emptyDecks.forEach(add);
+  return out.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
+}
+
+function deckCounts() {
+  const counts = { all: 0, none: 0, byName: new Map() };
+  getVisibleSchemes().forEach(s => {
+    counts.all++;
+    const d = deckOf(s);
+    if (!d) counts.none++;
+    else { const k = d.toLowerCase(); counts.byName.set(k, (counts.byName.get(k) || 0) + 1); }
+  });
+  return counts;
+}
+
+function renderDeckBar() {
+  const names = getDeckNames();
+  // A deleted/renamed deck can leave a stale active filter behind; fall back.
+  if (activeDeck !== DECK_ALL && activeDeck !== DECK_NONE && !names.some(n => sameDeck(n, activeDeck))) {
+    activeDeck = DECK_ALL; lsSet(ACTIVE_DECK_KEY, DECK_ALL);
+  }
+  const c = deckCounts();
+  const chip = (key, label, count, extra = '') =>
+    `<button type="button" class="deck-chip${key === activeDeck || (key !== DECK_ALL && key !== DECK_NONE && sameDeck(key, activeDeck)) ? ' active' : ''}" data-deck="${escAttr(key)}">${label}<span class="deck-chip-count">${count}</span>${extra}</button>`;
+  let html = chip(DECK_ALL, 'All cards', c.all);
+  names.forEach(n => { html += chip(n, '📂 ' + esc(n), c.byName.get(n.toLowerCase()) || 0); });
+  if (c.none && names.length) html += chip(DECK_NONE, 'Unsorted', c.none);
+  html += `<button type="button" class="deck-chip deck-chip-new" id="deckNewBtn" title="Create a new deck">＋ New deck</button>`;
+  const real = activeDeck !== DECK_ALL && activeDeck !== DECK_NONE;
+  if (real) html += `<span class="deck-tools"><button type="button" class="deck-tool" id="deckRenameBtn" title="Rename this deck">✏️ Rename</button><button type="button" class="deck-tool" id="deckDeleteBtn" title="Delete this deck (its cards become unsorted)">🗑 Delete</button></span>`;
+  deckBar.innerHTML = html;
+}
+
+// Validated name prompt. Returns the trimmed name, or null if cancelled/invalid.
+function askDeckName(message, initial = '') {
+  const raw = prompt(message, initial);
+  if (raw === null) return null;
+  const name = raw.trim().replace(/\s+/g, ' ');
+  if (!name) return null;
+  if (name.length > 60) { showToast('Deck names are limited to 60 characters'); return null; }
+  return name;
+}
+
+function createDeck(name) {
+  const existing = getDeckNames().find(n => sameDeck(n, name));
+  if (existing) return existing;               // reuse the existing spelling
+  emptyDecks.push(name); saveEmptyDecks();
+  return name;
+}
+
+// Stage the same change on many cards with ONE render (stageChange renders per call).
+function stageMany(ids, change) {
+  ids.forEach(id => {
+    const base = findScheme(id);
+    if (!base) return;
+    const numId = Number(id);
+    const key = isNaN(numId) ? id : numId;
+    pendingChanges.set(key, { ...(pendingChanges.get(key) || pendingChanges.get(id) || {}), ...change });
+  });
+  render();
+}
+
+deckBar.addEventListener('click', e => {
+  const chipEl = e.target.closest('.deck-chip[data-deck]');
+  if (chipEl) { setActiveDeck(chipEl.dataset.deck); return; }
+  if (e.target.closest('#deckNewBtn')) {
+    const name = askDeckName('Name for the new deck:');
+    if (!name) return;
+    const made = createDeck(name);
+    setActiveDeck(made);
+    showToast(`Deck "${made}" ready — move cards into it from the selection bar`);
+    return;
+  }
+  if (e.target.closest('#deckRenameBtn')) {
+    const old = getDeckNames().find(n => sameDeck(n, activeDeck));
+    const name = old && askDeckName(`Rename deck "${old}" to:`, old);
+    if (!name || name === old) return;
+    if (!sameDeck(name, old) && getDeckNames().some(n => sameDeck(n, name))) { showToast(`A deck named "${name}" already exists`); return; }
+    emptyDecks = emptyDecks.filter(n => !sameDeck(n, old)); saveEmptyDecks();
+    createDeck(name);
+    const ids = schemes.filter(s => sameDeck(deckOf(s), old)).map(s => s.id);
+    activeDeck = name; lsSet(ACTIVE_DECK_KEY, name);
+    stageMany(ids, { deck: name });
+    showToast(ids.length ? `Deck renamed — ${ids.length} card${ids.length !== 1 ? 's' : ''} updated (pending)` : 'Deck renamed');
+    return;
+  }
+  if (e.target.closest('#deckDeleteBtn')) {
+    const old = getDeckNames().find(n => sameDeck(n, activeDeck));
+    if (!old) return;
+    const ids = schemes.filter(s => sameDeck(deckOf(s), old)).map(s => s.id);
+    if (!confirm(`Delete deck "${old}"?\n${ids.length} card${ids.length !== 1 ? 's' : ''} will stay in the app as unsorted cards — no card is deleted.`)) return;
+    emptyDecks = emptyDecks.filter(n => !sameDeck(n, old)); saveEmptyDecks();
+    activeDeck = DECK_ALL; lsSet(ACTIVE_DECK_KEY, DECK_ALL);
+    stageMany(ids, { deck: '' });
+    showToast('Deck deleted');
+  }
+});
+
+// ---- Move / copy picker (opened from the selection bar) ----
+let deckPickerMode = 'move';
+
+function openDeckPicker(mode) {
+  if (selectedIds.size === 0) return;
+  deckPickerMode = mode;
+  const n = selectedIds.size;
+  deckPickerTitle.textContent = mode === 'move' ? '📂 Move to deck' : '⧉ Copy to deck';
+  deckPickerDesc.textContent = mode === 'move'
+    ? `Move ${n} selected card${n !== 1 ? 's' : ''} into:`
+    : `Put a copy of ${n} selected card${n !== 1 ? 's' : ''} into (the originals stay where they are):`;
+  const names = getDeckNames();
+  const btn = (key, label, cls = '') => `<button type="button" class="deck-pick ${cls}" data-deck="${escAttr(key)}">${label}</button>`;
+  let html = names.map(nm => btn(nm, '📂 ' + esc(nm))).join('');
+  // "Unsorted" only makes sense for a move; a copy needs a destination.
+  if (mode === 'move') html += btn(DECK_NONE, 'Unsorted (remove from deck)', 'deck-pick-muted');
+  html += btn('__new__', '＋ New deck…', 'deck-pick-new');
+  deckPickerList.innerHTML = html;
+  deckPickerModal.classList.remove('hidden');
+}
+function closeDeckPicker() { deckPickerModal.classList.add('hidden'); }
+
+function applyDeckAction(target) {
+  const ids = [...selectedIds];
+  if (deckPickerMode === 'move') {
+    const dest = target === DECK_NONE ? '' : target;
+    stageMany(ids, { deck: dest });
+    showToast(`${ids.length} card${ids.length !== 1 ? 's' : ''} moved to ${dest ? `"${dest}"` : 'Unsorted'} (pending)`);
+  } else {
+    let copied = 0, skipped = 0;
+    ids.forEach(id => {
+      const src = getEffective(id);
+      if (!src) return;
+      // Same deck already holds this card: a copy would just be a duplicate there.
+      if (sameDeck(src.deck || '', target)) { skipped++; return; }
+      stageNewScheme(
+        src.name,
+        { ...(src.fields || {}) },
+        { ...(src.hiddenFields || {}) },
+        JSON.parse(JSON.stringify(src.groups || [])),
+        target
+      );
+      copied++;
+    });
+    showToast(`${copied} card${copied !== 1 ? 's' : ''} copied to "${target}" (pending)` + (skipped ? ` — ${skipped} already there` : ''));
+  }
+  closeDeckPicker();
+  exitSelectionMode();
+}
+
+deckPickerList.addEventListener('click', e => {
+  const b = e.target.closest('.deck-pick');
+  if (!b) return;
+  let target = b.dataset.deck;
+  if (target === '__new__') {
+    const name = askDeckName('Name for the new deck:');
+    if (!name) return;
+    target = createDeck(name);
+  }
+  applyDeckAction(target);
+});
+deckPickerClose.addEventListener('click', closeDeckPicker);
+deckPickerCancel.addEventListener('click', closeDeckPicker);
+deckPickerModal.addEventListener('click', e => { if (e.target === deckPickerModal) closeDeckPicker(); });
+bulkMoveDeckBtn.addEventListener('click', () => openDeckPicker('move'));
+bulkCopyDeckBtn.addEventListener('click', () => openDeckPicker('copy'));
+
+// ========== Sync LED ==========
+// A small lamp in the top bar. Green = this device matches the latest revision on
+// Drive. It reads only state SyncCore already tracks, so it never touches the network.
+function updateSyncLed() {
+  let s;
+  try { s = syncEngine && syncEngine.status(); } catch { s = null; } // syncEngine is declared further down
+  if (!syncLed || !s) return;
+  let state, tip;
+  if (!s.connected) { state = 'off'; tip = 'Not synced — click to connect Google Drive'; }
+  else if (s.syncing) { state = 'busy'; tip = 'Syncing with Google Drive…'; }
+  else if (s.needsAuth) { state = 'error'; tip = 'Google sign-in expired — click to renew and sync'; }
+  else if (s.failure && s.failure.code !== 'PENDING') { state = 'error'; tip = 'Sync problem: ' + s.failure.message + ' — click to retry'; }
+  else if (pendingChanges.size > 0) { state = 'warn'; tip = 'Uncommitted changes — Commit to save and sync them'; }
+  else if (s.pending || !s.lastSyncedAt) { state = 'warn'; tip = 'Changes waiting to sync — click to sync now'; }
+  else { state = 'ok'; tip = 'Up to date with the latest revision' + (s.email ? ` (${s.email})` : '') + ' · last synced ' + new Date(s.lastSyncedAt).toLocaleString(); }
+  syncLed.dataset.state = state;
+  syncLed.title = tip;
+  syncLed.setAttribute('aria-label', tip);
+}
+
+syncLed.addEventListener('click', () => {
+  const s = syncEngine.status();
+  if (!s.connected) { openDataMenuModal(); return; }
+  if (s.syncing) return;
+  if (pendingChanges.size > 0) { showToast(`Commit or discard ${pendingChanges.size} pending change(s) before syncing.`); return; }
+  // A click is a user gesture, so renewing the sign-in here is allowed to show Google's window.
+  if (s.needsAuth) { driveConnect(); return; }
+  syncEngine.requestSync({ interactive: true, reason: 'manual' }).then(r => {
+    showToast(r.status === 'error' ? 'Sync failed: ' + ((r.error && r.error.message) || 'unknown error') : 'Up to date');
+  });
 });
 
 // ========== Bulk Fields Modal ==========
@@ -4050,7 +4312,7 @@ function createAuth(o){
       entry.p=request(interactive).then(t=>{needsInteractive=false;return t},e=>{if(e&&e.needsAuth)needsInteractive=true;throw e})
         .finally(()=>{if(inflight===entry)inflight=null});
       inflight=entry;return entry.p}}
-  return{getToken,invalidate,clear(){invalidate();needsInteractive=false}}}
+  return{getToken,invalidate,hasToken:()=>!!valid(),clear(){invalidate();needsInteractive=false}}}
 
 /* ---- Drive adapter: folder/file lookup, metadata check, download, create/update ---- */
 function createDriveRemote(o){
@@ -4292,12 +4554,6 @@ const SYNC_CONFLICT_KEY = 'schemedb.v1.conflict';
 const SYNC_LOCAL_BACKUP_KEY = 'schemedb.v1.backup';
 const SYNC_TOKEN_KEY = 'schemedb.drive.token';
 
-const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
-const lsDel = k => { try { localStorage.removeItem(k); } catch {} };
-const ssGet = k => { try { return sessionStorage.getItem(k); } catch { return null; } };
-const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch {} };
-const ssDel = k => { try { sessionStorage.removeItem(k); } catch {} };
 
 // The token used to live in localStorage (the old redirect flow). Carry a
 // still-valid one into the new sessionStorage store so the upgrade does not
@@ -4361,7 +4617,7 @@ function loadSyncMeta() {
   // content-hash sync, so only the connection and the local-change time are
   // carried over; baseHash stays null so the first sync reconciles properly.
   try {
-    if (ssGet(SYNC_TOKEN_KEY)) m.connected = true;
+    if (lsGet(SYNC_TOKEN_KEY) || ssGet(SYNC_TOKEN_KEY)) m.connected = true;
     const at = parseInt(localStorage.getItem('gdrive_last_sync_at') || '0', 10);
     if (at > 0) m.lastSyncedAt = new Date(at).toISOString();
     const t = parseInt(localStorage.getItem('gdrive_local_modified_at') || '0', 10);
@@ -4373,7 +4629,10 @@ function loadSyncMeta() {
 const auth = SyncCore.createAuth({
   loadGis, clientId: GDRIVE.clientId, scope: GDRIVE.scope, now: () => Date.now(),
   origin: location.origin, protocol: location.protocol, hostname: location.hostname,
-  storage: { get: () => ssGet(SYNC_TOKEN_KEY), set: v => ssSet(SYNC_TOKEN_KEY, v), remove: () => ssDel(SYNC_TOKEN_KEY) },
+  // localStorage (not sessionStorage) so a still-valid token survives reloads and
+  // new tabs: Google's silent refresh opens a brief popup window, so the fewer
+  // times it has to run, the less that window is seen.
+  storage: { get: () => lsGet(SYNC_TOKEN_KEY) || ssGet(SYNC_TOKEN_KEY), set: v => lsSet(SYNC_TOKEN_KEY, v), remove: () => { lsDel(SYNC_TOKEN_KEY); ssDel(SYNC_TOKEN_KEY); } },
   getHint: () => syncEngine && syncEngine.status().email
 });
 const driveRemote = SyncCore.createDriveRemote({ fetch: (u, i) => fetch(u, i), auth, folder: GDRIVE.folder, fileName: GDRIVE.fileName });
@@ -4431,7 +4690,7 @@ syncEngine = SyncCore.createSyncEngine({
         showToast('Sync applied but could not be saved — reload the page.');
       });
   },
-  onState: () => driveUI(),
+  onState: () => { driveUI(); updateSyncLed(); },
   onEvent: e => {
     showToast(e.type === 'merged' ? 'Merged changes from another device' : 'Loaded newer data from Drive');
     if (e.type === 'merged') render();
@@ -4541,10 +4800,13 @@ dataDriveSync.addEventListener('click', async () => {
    network resumes pending work. Focus/blur/timers never upload anything by
    themselves. */
 function syncIsDeferred() { return pendingChanges.size > 0; }
+// Tab-return and back-online checks only run while the stored token is still
+// valid. With an expired token they would trigger Google's silent-refresh popup
+// out of nowhere; the startup sync (and the LED / Data menu) handle renewal.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !syncIsDeferred()) syncEngine.probe();
+  if (document.visibilityState === 'visible' && !syncIsDeferred() && auth.hasToken()) syncEngine.probe();
 });
-window.addEventListener('online', () => { if (!syncIsDeferred()) syncEngine.onOnline(); });
+window.addEventListener('online', () => { if (!syncIsDeferred() && auth.hasToken()) syncEngine.onOnline(); });
 
 // ========== Click outside to exit selection ==========
 document.addEventListener('click', e => {
@@ -4584,7 +4846,8 @@ document.addEventListener('keydown', e => {
     }
   }
   if (e.key === 'Escape') {
-    if (!schemeModal.classList.contains('hidden')) closeModal();
+    if (!deckPickerModal.classList.contains('hidden')) closeDeckPicker();
+    else if (!schemeModal.classList.contains('hidden')) closeModal();
     else if (!pivotModal.classList.contains('hidden')) pivotModal.classList.add('hidden');
     else if (!detailModal.classList.contains('hidden')) closeDetailModal();
     else if (!bulkModal.classList.contains('hidden')) closeBulkModal();

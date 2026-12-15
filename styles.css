@@ -3772,3 +3772,62 @@ button.link-chip:hover {
     animation: none;
   }
 }
+
+/* ========== Sync LED (top bar) ========== */
+.sync-led {
+  width: 34px; height: 34px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: 2px solid var(--thread); border-radius: 50%;
+  cursor: pointer; transition: background var(--transition), transform var(--transition);
+}
+.sync-led:hover { background: rgba(255,255,255,0.08); transform: scale(1.08); }
+.sync-led:focus-visible { outline: 2px solid var(--band-text); outline-offset: 2px; }
+.sync-led-dot {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: #8c7a62; box-shadow: inset 0 1px 1px rgba(255,255,255,0.35), 0 0 0 1px rgba(0,0,0,0.35);
+  transition: background var(--transition), box-shadow var(--transition);
+}
+.sync-led[data-state="ok"] .sync-led-dot { background: #3ddc6b; box-shadow: inset 0 1px 1px rgba(255,255,255,0.6), 0 0 0 1px rgba(0,0,0,0.35), 0 0 9px 2px rgba(61,220,107,0.75); }
+.sync-led[data-state="busy"] .sync-led-dot { background: #f0b73a; box-shadow: 0 0 8px 2px rgba(240,183,58,0.7); animation: ledPulse 0.9s ease-in-out infinite; }
+.sync-led[data-state="warn"] .sync-led-dot { background: #f0b73a; box-shadow: 0 0 7px 1px rgba(240,183,58,0.6); }
+.sync-led[data-state="error"] .sync-led-dot { background: #ee5a43; box-shadow: 0 0 9px 2px rgba(238,90,67,0.75); animation: ledPulse 1.4s ease-in-out infinite; }
+@keyframes ledPulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .sync-led-dot { animation: none !important; } }
+
+/* ========== Deck bar ========== */
+.deck-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 14px 32px 0;
+}
+.deck-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 14px; border-radius: 999px; font: inherit; font-size: 0.85rem; font-weight: 600;
+  background: var(--surface); color: var(--text); border: 1.5px solid var(--border); cursor: pointer;
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+}
+.deck-chip:hover { background: var(--surface-hover); border-color: var(--primary); }
+.deck-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.deck-chip-count { font-size: 0.72rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--primary-light); color: var(--primary); }
+.deck-chip.active .deck-chip-count { background: rgba(255,255,255,0.22); color: #fff; }
+.deck-chip-new { background: transparent; border-style: dashed; border-color: var(--primary); color: var(--primary); }
+.deck-tools { display: inline-flex; gap: 4px; margin-left: 6px; }
+.deck-tool { font: inherit; font-size: 0.78rem; background: none; border: none; color: var(--text-secondary); padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.deck-tool:hover { background: var(--surface-hover); color: var(--text); }
+.card-deck-badge { font-size: 0.68rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--primary-light); color: var(--primary); white-space: nowrap; }
+
+/* ========== Deck picker ========== */
+.deck-picker-desc { margin: 0 0 12px; color: var(--text-secondary); font-size: 0.9rem; }
+.deck-pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.deck-pick {
+  text-align: left; font: inherit; font-weight: 600; padding: 11px 14px; border-radius: var(--radius-sm);
+  background: var(--bg); color: var(--text); border: 1.5px solid var(--border); cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
+}
+.deck-pick:hover, .deck-pick:focus-visible { background: var(--primary-light); border-color: var(--primary); outline: none; }
+.deck-pick-muted { font-weight: 500; color: var(--text-secondary); }
+.deck-pick-new { border-style: dashed; border-color: var(--primary); color: var(--primary); background: transparent; }
+
+@media (max-width: 768px) {
+  .deck-bar { padding: 12px 16px 0; flex-wrap: nowrap; overflow-x: auto; }
+  .deck-chip, .deck-tools { flex: 0 0 auto; }
+}
